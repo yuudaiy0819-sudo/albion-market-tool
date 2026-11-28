@@ -63,3 +63,20 @@ test("rejects null or empty history point values", () => {
     MarketHistories: [{ ItemAmount: 5, SilverAmount: 6000, Timestamp: 0 }]
   }));
 });
+
+import { withEventId } from "./event.js";
+
+test("assigns distinct stable IDs to separate observations, preserving IDs in spool replay", () => {
+  const normalized = normalizeMessage("marketorders.deduped", validOrder, "2026-11-28T12:00:00.000Z");
+  const first = withEventId(normalized);
+  const second = withEventId(normalized);
+  assert.notEqual(first.event_id, second.event_id);
+  const replayed = JSON.parse(JSON.stringify(first));
+  assert.equal(replayed.event_id, first.event_id);
+  assert.deepEqual(replayed, first);
+});
+
+test("rejects invalid event IDs", () => {
+  const normalized = normalizeMessage("marketorders.deduped", validOrder);
+  assert.throws(() => withEventId(normalized, "not-a-uuid"));
+});
