@@ -2,6 +2,7 @@ import { connect, StringCodec } from "nats";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeMessage, SUBJECTS } from "./normalize.js";
+import { withEventId } from "./event.js";
 
 const NATS_SERVERS = process.env.NATS_SERVERS || "nats://public:thenewalbiondata@nats.albion-online-data.com:24222";
 const INGEST_URL = process.env.INGEST_URL;
@@ -120,7 +121,7 @@ async function main() {
         if (stopping) break;
         try {
           const payload = JSON.parse(codec.decode(message.data));
-          const event = normalizeMessage(subject, payload);
+          const event = withEventId(normalizeMessage(subject, payload));
           if (Buffer.byteLength(JSON.stringify(event)) > MAX_BATCH_BYTES - 1000) {
             throw new Error("NATS event exceeds the safe ingest payload size");
           }
