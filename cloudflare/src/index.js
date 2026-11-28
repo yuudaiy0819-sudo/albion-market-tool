@@ -679,13 +679,6 @@ async function pollMarketData(env) {
 }
 
 
-async function marketFeedEventKey(subject, payload, receivedAt) {
-  const bucket = Math.floor(Date.parse(receivedAt) / 300000);
-  const bytes = new TextEncoder().encode(subject + "|" + JSON.stringify(payload) + "|" + bucket);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
-}
-
 function csharpTicksToIso(value) {
   const ticks = Number(value);
   if (!Number.isFinite(ticks) || ticks <= 621355968000000000) return null;
@@ -719,6 +712,10 @@ async function ingestMarketFeedBatch(request, env) {
   for (const event of body.events) {
     const subject = event?.subject;
     const payload = event?.payload;
+    const eventKey = event?.event_id;
+    if (typeof eventKey !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventKey)) {
+      return json({ error: "Each event must include a valid event_id UUID" }, 400);
+    }
     const collectorReceivedAt = typeof event?.received_at === "string" &&
       Number.isFinite(Date.parse(event.received_at)) ? event.received_at : receivedAt;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -782,7 +779,6 @@ async function ingestMarketFeedBatch(request, env) {
       return json({ error: "Unsupported market feed subject" }, 400);
     }
 
-    const eventKey = await marketFeedEventKey(subject, payload, collectorReceivedAt);
     statements.push(env.DB.prepare(
       `INSERT OR IGNORE INTO market_feed_events
         (event_key, event_type, source_subject, received_at, collector_received_at, source_time,
