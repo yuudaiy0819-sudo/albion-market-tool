@@ -1,8 +1,8 @@
 import { connect, StringCodec } from "nats";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeMessage, SUBJECTS } from "./normalize.js";
-import { withEventId } from "./event.js";
+import { ensureEventId, withEventId } from "./event.js";
 
 const NATS_SERVERS = process.env.NATS_SERVERS || "nats://public:thenewalbiondata@nats.albion-online-data.com:24222";
 const INGEST_URL = process.env.INGEST_URL;
@@ -21,9 +21,17 @@ if (!INGEST_URL || !INGEST_TOKEN) {
 const spoolDirectory = dirname(SPOOL_FILE);
 mkdirSync(spoolDirectory, { recursive: true });
 if (!existsSync(SPOOL_FILE)) writeFileSync(SPOOL_FILE, "");
-let queue = readFileSync(SPOOL_FILE, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+const restoredLines = readFileSync(SPOOL_FILE, "utf8").split("\n").filter(Boolean);
+const restoredEvents = restoredLines.map(line => JSON.parse(line));
+let queue = restoredEvents.map(ensureEventId);
 function persistQueue() {
-  writeFileSync(SPOOL_FILE, queue.map(event => JSON.stringify(event)).join("\n") + (queue.length ? "\n" : ""));
+  const temporaryFile = `${SPOOL_FILE}.${process.pid}.tmp`;
+  writeFileSync(temporaryFile, queue.map(event => JSON.stringify(event)).join("\n") + (queue.length ? "\n" : ""));
+  renameSync(temporaryFile, SPOOL_FILE);
+}
+// Upgrade old spool rows before any network forwarding, retaining all existing valid IDs.
+if (restoredEvents.some((event, index) => !Object.hasOwn(event, "event_id") || event.event_id !== queue[index].event_id)) {
+  persistQueue();
 }
 let inFlight = false;
 let accepted = 0;
