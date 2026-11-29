@@ -10,3 +10,12 @@ export function withEventId(event, id = randomUUID()) {
   }
   return { ...event, event_id: id };
 }
+
+
+// Preserve valid IDs already written to disk; upgrade legacy spool rows exactly once.
+export function ensureEventId(event) {
+  if (event && Object.hasOwn(event, "event_id")) {
+    return withEventId(event, event.event_id);
+  }
+  return withEventId(event);
+}
