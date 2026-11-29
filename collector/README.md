@@ -35,7 +35,8 @@ For deployment, build the included Dockerfile and configure the same environment
 
 - AODP NATS is a live, non-replay feed; messages from before a subscriber connects are not backfilled.
 - The collector writes each accepted message to a JSONL disk spool before forwarding it. Successful batches are removed from the spool; failed batches remain for retry/restart. Mount persistent storage at `/data` in the container host.
-- NATS deduplication is over a rolling five-minute window. The collector and database apply a second idempotency key per payload/time bucket.
+- NATS deduplication is over a rolling five-minute window. Each accepted observation receives a UUID before it is appended to the durable spool; that same ID is reused for every retry and database insert, so separate observations are not collapsed by a time bucket.
+- On startup, legacy spool rows without an event ID are upgraded once and the spool is atomically rewritten before forwarding. Existing valid IDs are preserved; malformed IDs fail startup rather than being silently replaced.
 - A market order disappearing from the feed is not proof of a sale; it may expire or be cancelled.
 - Market-history points are observations/aggregates, not a complete transaction ledger.
 - Unknown location IDs are preserved verbatim. City mapping is a separate, validated step.
