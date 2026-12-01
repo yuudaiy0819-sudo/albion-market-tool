@@ -32,6 +32,8 @@ jobs:
 
       - name: Check Worker syntax
         run: node --check cloudflare/src/index.js
+      - name: Run Worker ingestion contract tests
+        run: node --test cloudflare/src/index.test.js
       - name: Validate D1 migrations
         run: |
           python - <<'PY'
