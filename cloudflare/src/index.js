@@ -694,14 +694,14 @@ function isValidFeedNumber(value) {
 }
 
 async function ingestMarketFeedBatch(request, env) {
-  if (!env.DB) {
-    return json({ error: "Market feed database is not configured" }, 503);
-  }
   if (!env.MARKET_INGEST_TOKEN) {
     return json({ error: "Market feed ingestion is not configured" }, 503);
   }
   if (request.headers.get("authorization") !== `Bearer ${env.MARKET_INGEST_TOKEN}`) {
     return json({ error: "Unauthorized" }, 401);
+  }
+  if (!env.DB) {
+    return json({ error: "Market feed database is not configured" }, 503);
   }
 
   let body;
