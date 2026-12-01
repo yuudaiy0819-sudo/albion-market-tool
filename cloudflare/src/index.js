@@ -687,7 +687,16 @@ function csharpTicksToIso(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
+function isValidFeedNumber(value) {
+  return value !== null && value !== undefined &&
+    !(typeof value === "string" && value.trim() === "") &&
+    Number.isFinite(Number(value));
+}
+
 async function ingestMarketFeedBatch(request, env) {
+  if (!env.DB) {
+    return json({ error: "Market feed database is not configured" }, 503);
+  }
   if (!env.MARKET_INGEST_TOKEN) {
     return json({ error: "Market feed ingestion is not configured" }, 503);
   }
@@ -698,7 +707,9 @@ async function ingestMarketFeedBatch(request, env) {
   let body;
   try {
     const rawBody = await request.text();
-    if (rawBody.length > 1000000) return json({ error: "Request body exceeds 1 MB" }, 413);
+    if (new TextEncoder().encode(rawBody).byteLength > 1000000) {
+      return json({ error: "Request body exceeds 1 MB" }, 413);
+    }
     body = JSON.parse(rawBody);
   } catch {
     return json({ error: "Request body must be valid JSON" }, 400);
@@ -716,8 +727,11 @@ async function ingestMarketFeedBatch(request, env) {
     if (typeof eventKey !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventKey)) {
       return json({ error: "Each event must include a valid event_id UUID" }, 400);
     }
-    const collectorReceivedAt = typeof event?.received_at === "string" &&
-      Number.isFinite(Date.parse(event.received_at)) ? event.received_at : receivedAt;
+    if (event?.received_at !== undefined &&
+        (typeof event.received_at !== "string" || !Number.isFinite(Date.parse(event.received_at)))) {
+      return json({ error: "Each event must include a valid received_at timestamp" }, 400);
+    }
+    const collectorReceivedAt = event?.received_at ?? receivedAt;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return json({ error: "Each event payload must be a JSON object" }, 400);
     }
@@ -739,14 +753,21 @@ async function ingestMarketFeedBatch(request, env) {
     if (subject === "marketorders.deduped") {
       eventType = "market_order";
       if (typeof payload.ItemTypeId !== "string" || !payload.ItemTypeId ||
+          payload.ItemTypeId.length > 100 ||
           payload.LocationId === undefined || payload.LocationId === null ||
+          String(payload.LocationId).trim() === "" || String(payload.LocationId).length > 80 ||
+          !isValidFeedNumber(payload.QualityLevel) ||
           !Number.isInteger(Number(payload.QualityLevel)) ||
           Number(payload.QualityLevel) < 1 || Number(payload.QualityLevel) > 5 ||
+          !isValidFeedNumber(payload.UnitPriceSilver) ||
           !Number.isSafeInteger(Number(payload.UnitPriceSilver)) || Number(payload.UnitPriceSilver) < 0 ||
+          !isValidFeedNumber(payload.Amount) ||
           !Number.isSafeInteger(Number(payload.Amount)) || Number(payload.Amount) < 0 ||
+          !isValidFeedNumber(payload.EnchantmentLevel ?? 0) ||
           !Number.isInteger(Number(payload.EnchantmentLevel ?? 0)) ||
           Number(payload.EnchantmentLevel ?? 0) < 0 || Number(payload.EnchantmentLevel ?? 0) > 4 ||
-          !Number.isInteger(Number(payload.Id)) || Number(payload.Id) < 0) {
+          !isValidFeedNumber(payload.Id) ||
+          !Number.isSafeInteger(Number(payload.Id)) || Number(payload.Id) < 0) {
         return json({ error: "Invalid market order payload" }, 400);
       }
       itemId = payload.ItemTypeId.slice(0, 100);
@@ -761,12 +782,23 @@ async function ingestMarketFeedBatch(request, env) {
       eventType = "market_history";
       const points = payload.MarketHistories;
       if (payload.LocationId === undefined || payload.LocationId === null ||
-          !Number.isInteger(Number(payload.AlbionId)) ||
-          !Number.isInteger(Number(payload.QualityLevel)) ||
+          String(payload.LocationId).trim() === "" || String(payload.LocationId).length > 80 ||
+          !isValidFeedNumber(payload.AlbionId) || !Number.isSafeInteger(Number(payload.AlbionId)) ||
+          Number(payload.AlbionId) < 0 ||
+          !isValidFeedNumber(payload.QualityLevel) || !Number.isInteger(Number(payload.QualityLevel)) ||
           Number(payload.QualityLevel) < 1 || Number(payload.QualityLevel) > 5 ||
-          !Number.isInteger(Number(payload.Timescale)) || Number(payload.Timescale) < 0 || Number(payload.Timescale) > 2 ||
+          !isValidFeedNumber(payload.Timescale) || !Number.isInteger(Number(payload.Timescale)) ||
+          Number(payload.Timescale) < 0 || Number(payload.Timescale) > 2 ||
           !Array.isArray(points) || points.length > 10000) {
         return json({ error: "Invalid market history payload" }, 400);
+      }
+      for (const point of points) {
+        if (!point || typeof point !== "object" || Array.isArray(point) ||
+            !isValidFeedNumber(point.ItemAmount) || Number(point.ItemAmount) < 0 ||
+            !isValidFeedNumber(point.SilverAmount) || Number(point.SilverAmount) < 0 ||
+            !isValidFeedNumber(point.Timestamp) || Number(point.Timestamp) <= 0) {
+          return json({ error: "Invalid market history point" }, 400);
+        }
       }
       albionId = Number(payload.AlbionId);
       locationId = String(payload.LocationId).slice(0, 80);
