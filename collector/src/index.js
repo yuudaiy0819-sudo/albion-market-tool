@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname } from "node:path";
 import { normalizeMessage, SUBJECTS } from "./normalize.js";
 import { ensureEventId, withEventId } from "./event.js";
+import { validateIngestAcknowledgement } from "./ingest.js";
 
 const NATS_SERVERS = process.env.NATS_SERVERS || "nats://public:thenewalbiondata@nats.albion-online-data.com:24222";
 const INGEST_URL = process.env.INGEST_URL;
@@ -57,7 +58,8 @@ async function forwardBatch(batch) {
         throw new Error(`ingest HTTP ${response.status}: ${detail}`);
       }
       const result = await response.json();
-      forwarded += Number(result.inserted || 0);
+      validateIngestAcknowledgement(result, batch.length);
+      forwarded += result.inserted;
       return;
     } catch (error) {
       lastError = error;
@@ -127,26 +129,39 @@ async function main() {
     (async () => {
       for await (const message of sub) {
         if (stopping) break;
+        let event;
         try {
           const payload = JSON.parse(codec.decode(message.data));
-          const event = withEventId(normalizeMessage(subject, payload));
+          event = withEventId(normalizeMessage(subject, payload));
           if (Buffer.byteLength(JSON.stringify(event)) > MAX_BATCH_BYTES - 1000) {
             throw new Error("NATS event exceeds the safe ingest payload size");
           }
-          while (queue.length >= MAX_QUEUE && !stopping) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          }
-          if (stopping) break;
-          // Persist before forwarding so restarts can resume the pending batch.
-          appendFileSync(SPOOL_FILE, JSON.stringify(event) + "\n");
-          queue.push(event);
-          accepted++;
-          lastMessageAt = new Date().toISOString();
-          if (queue.length >= BATCH_SIZE) void flush();
         } catch (error) {
           rejected++;
           console.error("Rejected NATS message", { subject, error: error.message, rejected });
+          continue;
         }
+
+        while (queue.length >= MAX_QUEUE && !stopping) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (stopping) break;
+
+        // A spool failure is fatal: continuing would consume live NATS messages without saving them.
+        try {
+          appendFileSync(SPOOL_FILE, JSON.stringify(event) + "\n");
+        } catch (error) {
+          stopping = true;
+          console.error("Spool write failed; stopping to avoid losing live feed messages", {
+            subject, error: error.message
+          });
+          process.exit(1);
+          break;
+        }
+        queue.push(event);
+        accepted++;
+        lastMessageAt = new Date().toISOString();
+        if (queue.length >= BATCH_SIZE) void flush();
       }
     })().catch(error => {
       console.error("Subscription ended", { subject, error: error.message });
